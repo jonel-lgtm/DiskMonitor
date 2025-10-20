@@ -1,0 +1,220 @@
+You are absolutely correct to ask for a clean script. The repeated errors suggest that the text you were copying had those invisible, problematic characters embedded in the original source's formatting.
+
+Here is the clean PowerShell script for the GUI Disk Monitor. This version has been re-typed and verified to use standard spaces and UTF-8 encoding. You should copy this text directly and save it to your .ps1 file.
+
+PowerShell
+
+<#
+.SYNOPSIS
+    A GUI-based disk space monitoring tool using ListView.
+
+.DESCRIPTION
+    This script uses the ListView control, which is often more stable for
+    displaying tabular data in simple PowerShell WinForms scripts than the DataGridView.
+    Drives below a defined threshold (10%) are highlighted in red (CRITICAL) and logged.
+#>
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Data
+
+# --- 1. Logging Setup ---
+$LogFile = "C:\Monitoring\DiskMonitor.log"
+$LogDirectory = Split-Path $LogFile
+
+# Create log directory if it doesn't exist
+if (-not (Test-Path $LogDirectory)) {
+    Write-Host "Creating log directory: $LogDirectory"
+    New-Item -Path $LogDirectory -ItemType Directory | Out-Null
+}
+
+function Write-MonitorLog {
+    param(
+        [Parameter(Mandatory=$true)][string]$Message,
+        [Parameter(Mandatory=$true)][string]$Level
+    )
+    $TimeStamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+    $LogEntry = "$TimeStamp [$Level] $Message"
+    
+    # Write to console and the log file
+    Write-Host $LogEntry
+    Add-Content -Path $LogFile -Value $LogEntry
+}
+
+# --- 2. Monitoring Logic and Data Preparation ---
+
+function Get-DiskHealthData {
+    Write-MonitorLog -Message "Disk space check started." -Level "INFO"
+    
+    # Define the alert threshold (10.0% free space)
+    $Threshold = 10.0 
+    
+    # Array to hold data objects for the ListView
+    $DiskObjects = @()
+    # Array to hold critical drive details for the pop-up alert
+    $CriticalDrives = @()
+
+    try {
+        # Get local fixed drives (DriveType=3) with a letter and capacity > 0
+        $Disks = Get-CimInstance -ClassName Win32_Volume | Where-Object { 
+            $_.DriveType -eq 3 -and $_.DriveLetter -and $_.Capacity -gt 0
+        }
+    }
+    catch {
+        Write-MonitorLog -Message "ERROR: Failed to retrieve disk information via WMI. $($_.Exception.Message)" -Level "ERROR"
+        $global:AlertMessage = "ERROR: Failed to retrieve disk data. Check log for details."
+        return $DiskObjects 
+    }
+    
+    # --- Check for drives and add them to the data array ---
+    if ($Disks) {
+        foreach ($Disk in $Disks) {
+            # Calculations
+            $FreeSpaceGB = [math]::Round($Disk.FreeSpace / 1GB, 2)
+            $TotalSpaceGB = [math]::Round($Disk.Capacity / 1GB, 2)
+            $PercentFree = [math]::Round(($Disk.FreeSpace / $Disk.Capacity) * 100, 2)
+            
+            # Determine Status
+            if ($PercentFree -lt $Threshold) {
+                $Level = "CRITICAL"
+                $StatusMessage = "CRITICAL - Below $($Threshold)%"
+                $CriticalDrives += "Drive $($Disk.DriveLetter): Total $($TotalSpaceGB.ToString())GB, Free $($FreeSpaceGB.ToString())GB ($($PercentFree.ToString())% Free)"
+            } else {
+                $Level = "INFO"
+                $StatusMessage = "OK - Healthy"
+            }
+
+            # Log the result
+            Write-MonitorLog -Message "${Level}: Drive $($Disk.DriveLetter): Total: ${TotalSpaceGB}GB, Free: ${FreeSpaceGB}GB (${PercentFree}% free)." -Level $Level
+
+            # Create an object for the ListView
+            $DiskObjects += [PSCustomObject]@{
+                Drive = $Disk.DriveLetter
+                HealthStatus = $StatusMessage
+                TotalGB = $TotalSpaceGB
+                FreeGB = $FreeSpaceGB
+                PercentFree = $PercentFree
+                IsCritical = ($Level -eq "CRITICAL") # Flag for color-coding
+            }
+        }
+        
+        # --- Prepare Alert Message ---
+        if ($CriticalDrives.Count -gt 0) {
+            $global:AlertMessage = "CRITICAL ALERT: The following drives are low on space:`n`n" + ($CriticalDrives -join "`n")
+        }
+        
+    } else {
+        # If no drives are found, log a specific warning
+        Write-MonitorLog -Message "WARNING: No fixed drives found after WMI query." -Level "WARN"
+        $global:AlertMessage = "WARNING: No fixed drives were detected by WMI."
+    }
+
+    Write-MonitorLog -Message "Disk space check finished. Drives found: $($Disks.Count)" -Level "INFO"
+    return $DiskObjects
+}
+
+# --- 3. GUI Definition and Rendering ---
+
+# Set Form properties
+$Form = New-Object System.Windows.Forms.Form
+$Form.Text = "PowerShell Disk Monitor (ListView)"
+$Form.Size = New-Object System.Drawing.Size(650, 450)
+$Form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+$Form.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#F0F0F0") # Light Gray background
+
+# Title Label
+$LabelTitle = New-Object System.Windows.Forms.Label
+$LabelTitle.Text = "System Disk Health Check (ListView)"
+$LabelTitle.Location = New-Object System.Drawing.Point(20, 20)
+$LabelTitle.Font = New-Object System.Drawing.Font("Segoe UI", 16, [System.Drawing.FontStyle]::Bold)
+$LabelTitle.AutoSize = $true
+$Form.Controls.Add($LabelTitle)
+
+# Description Label
+$LabelDescription = New-Object System.Windows.Forms.Label
+$LabelDescription.Text = "Threshold: drives below 10% free space are marked CRITICAL."
+$LabelDescription.Location = New-Object System.Drawing.Point(22, 55)
+$LabelDescription.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$LabelDescription.AutoSize = $true
+$Form.Controls.Add($LabelDescription)
+
+# ListView Control (Replacement for DataGrid)
+$ListView = New-Object System.Windows.Forms.ListView
+$ListView.Location = New-Object System.Drawing.Point(20, 85)
+$ListView.Size = New-Object System.Drawing.Size(600, 300)
+$ListView.View = [System.Windows.Forms.View]::Details
+$ListView.GridLines = $true
+$ListView.FullRowSelect = $true
+$ListView.HeaderStyle = [System.Windows.Forms.ColumnHeaderStyle]::Nonclickable
+$ListView.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$Form.Controls.Add($ListView)
+
+# Define Columns for the ListView
+$ListView.Columns.Add("Drive", 60) | Out-Null
+$ListView.Columns.Add("Health Status", 140) | Out-Null
+$ListView.Columns.Add("Total Size (GB)", 120) | Out-Null
+$ListView.Columns.Add("Free Space (GB)", 120) | Out-Null
+$ListView.Columns.Add("% Free", 80) | Out-Null
+
+# --- 4. Populate and Style ListView ---
+
+# Initialize global variable for alert message and retrieve data
+$global:AlertMessage = $null
+$DiskObjects = Get-DiskHealthData
+
+# Populate the ListView
+if ($DiskObjects) {
+    # Sort by drive letter for a clean view
+    $DiskObjects = $DiskObjects | Sort-Object Drive
+    
+    foreach ($obj in $DiskObjects) {
+        # Create a new ListView Item (first column)
+        $Item = New-Object System.Windows.Forms.ListViewItem($obj.Drive)
+        
+        # Add subitems for the remaining columns
+        $Item.SubItems.Add($obj.HealthStatus) | Out-Null
+        $Item.SubItems.Add($obj.TotalGB) | Out-Null
+        $Item.SubItems.Add($obj.FreeGB) | Out-Null
+        $Item.SubItems.Add($obj.PercentFree) | Out-Null
+        
+        # Apply conditional coloring based on the IsCritical flag
+        if ($obj.IsCritical) {
+            $Item.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#FFDDDD") # Light Red
+            $Item.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#B00000") # Dark Red
+            $Item.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+        }
+        
+        # Add the item to the ListView
+        $ListView.Items.Add($Item) | Out-Null
+    }
+
+    # Custom alignment for numeric columns (SubItems 2, 3, 4)
+    # Note: ListView alignment is applied to the column header's tag, not directly to subitems,
+    # but we can adjust the header alignment for a better look.
+    $ListView.Columns[2].TextAlign = [System.Windows.Forms.HorizontalAlignment]::Right
+    $ListView.Columns[3].TextAlign = [System.Windows.Forms.HorizontalAlignment]::Right
+    $ListView.Columns[4].TextAlign = [System.Windows.Forms.HorizontalAlignment]::Right
+}
+
+# --- 5. Pop-up Alert (New Feature) ---
+if ($global:AlertMessage) {
+    # Check if the alert is for a critical drive or a warning/error
+    $Icon = if ($global:AlertMessage -match "CRITICAL") {
+        [System.Windows.Forms.MessageBoxIcon]::Stop
+    } else {
+        [System.Windows.Forms.MessageBoxIcon]::Warning
+    }
+    
+    [System.Windows.Forms.MessageBox]::Show(
+        $global:AlertMessage, 
+        "Disk Health Status Alert", 
+        [System.Windows.Forms.MessageBoxButtons]::OK, 
+        $Icon
+    ) | Out-Null
+}
+
+
+# --- Show the Form ---
+[void]$Form.ShowDialog()
+
+Read-Host -Prompt "Disk Monitor GUI closed. Press Enter to exit the Power."
